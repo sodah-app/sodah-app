@@ -15,6 +15,8 @@ function FaceAttendancePanel({ employees, onAttendanceAction, onClose, kioskLock
   const [detectedEmployee, setDetectedEmployee] = useState(null);
   const [attendanceResult, setAttendanceResult] = useState(null);
   const [capturedImage, setCapturedImage] = useState("");
+  const [scanStage, setScanStage] = useState("idle");
+  const capturedImageTimerRef = useRef(null);
   const [pinDialog, setPinDialog] = useState(false);
   const [pinMode, setPinMode] = useState("lock");
   const [pinValue, setPinValue] = useState("");
@@ -106,9 +108,15 @@ function FaceAttendancePanel({ employees, onAttendanceAction, onClose, kioskLock
       setError("Select an employee and confirm their informed consent before enrollment.");
       return;
     }
-    setBusy(true); setError(""); setMessage("");
+    if (capturedImageTimerRef.current) clearTimeout(capturedImageTimerRef.current);
+    setCapturedImage("");
+    setScanStage("adjusting");
+    setBusy(true); setError(""); setMessage(mode === "scan" ? "Position your face in the frame and hold still…" : "Position the employee’s face and hold still…");
     try {
+      // Give the employee one second to centre their face before taking the still image.
+      await new Promise(resolve => setTimeout(resolve, 1000));
       const image = captureFrame();
+      setScanStage("processing");
       const snapshot = `data:image/jpeg;base64,${image}`;
       setCapturedImage(snapshot);
       const selected = employees.find(e => e.key === employeeKey);
@@ -150,10 +158,15 @@ function FaceAttendancePanel({ employees, onAttendanceAction, onClose, kioskLock
       setError(e?.message || "Unable to process this face scan.");
     } finally {
       setBusy(false);
+      setScanStage("idle");
+      // Keep the captured still visible briefly for confirmation, then restore the live preview.
+      capturedImageTimerRef.current = setTimeout(() => setCapturedImage(""), 2500);
     }
   };
 
-
+  useEffect(() => () => {
+    if (capturedImageTimerRef.current) clearTimeout(capturedImageTimerRef.current);
+  }, []);
 
   return <section className="ts-panel ts-face-panel ts-kiosk-panel">
     <div className="ts-panel-header ts-face-panel-header"><div><h2>Employee Attendance Kiosk</h2><p>Face recognition connected to the existing employee timesheet and attendance rules.</p></div><div className="ts-face-lock-controls"><label className="ts-kiosk-lock-control"><span className="ts-kiosk-lock-label">Kiosk</span><button type="button" role="switch" aria-checked={kioskLocked} aria-label={kioskLocked ? "Unlock attendance kiosk" : "Lock attendance kiosk"} className={`ts-kiosk-lock-switch ${kioskLocked ? "is-on" : ""}`} onClick={openPinDialog}><span className="ts-kiosk-lock-action">{kioskLocked ? <><Unlock size={13}/> Unlock</> : <><Lock size={13}/> Lock</>}</span><span className="ts-kiosk-lock-switch-thumb"/></button></label></div></div>
@@ -168,8 +181,9 @@ function FaceAttendancePanel({ employees, onAttendanceAction, onClose, kioskLock
           <div className="ts-face-corners" aria-hidden="true"><i/><i/><i/><i/></div>
         </div>
         {mode === "enroll" && <label className="ts-face-consent"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/><span>I confirm this employee has been informed and has freely agreed to biometric face enrollment. They can use the standard attendance method instead.</span></label>}
-        <div className="ts-face-actions ts-kiosk-camera-actions"><button type="button" className="secondary" onClick={cameraState === "live" ? stopCamera : startCamera}>{cameraState === "live" ? "Stop Camera" : "Start Camera"}</button><button type="button" className="primary" onClick={submitFrame} disabled={busy || cameraState !== "live" || (mode === "enroll" && (!employeeKey || !consent))}>{busy ? "Processing…" : mode === "enroll" ? "Capture & Register Face" : "Scan & Check Attendance"}</button></div>
-        {capturedImage && <div className="ts-face-message success" role="status"><ScanFace size={16}/> Face captured — processing this still image.</div>}
+        <div className="ts-face-actions ts-kiosk-camera-actions"><button type="button" className="secondary" onClick={cameraState === "live" ? stopCamera : startCamera}>{cameraState === "live" ? "Stop Camera" : "Start Camera"}</button><button type="button" className="primary" onClick={submitFrame} disabled={busy || cameraState !== "live" || (mode === "enroll" && (!employeeKey || !consent))}>{busy ? (scanStage === "adjusting" ? "Adjusting…" : "Processing…") : mode === "enroll" ? "Capture & Register Face" : "Scan & Check Attendance"}</button></div>
+        {busy && scanStage === "adjusting" && <div className="ts-face-message success" role="status"><ScanFace size={16}/> Position your face and hold still. Capturing in 1 second…</div>}
+        {capturedImage && <div className="ts-face-message success" role="status"><ScanFace size={16}/> Face captured — processing this still image. The camera preview will return automatically.</div>}
         {message && <div className="ts-face-message success" role="status"><ShieldCheck size={17}/>{message}</div>}
         {error && <div className="ts-face-message error" role="alert">{error}</div>}
       </div>
