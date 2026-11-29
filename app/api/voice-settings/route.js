@@ -554,6 +554,90 @@ export async function GET(request) {
   }
 }
 
+
+/* ============================================================
+   AUTHENTICATED VOICE PREVIEW
+   Uses the same OpenAI TTS model, voice mapping, accent prompt,
+   speed and output format as voice(1).js WhatsApp synthesis.
+============================================================ */
+export async function POST(request) {
+  try {
+    const supabase = await createClient();
+    const body = await request.json().catch(() => ({}));
+    const { business, error } = await resolveBusiness(
+      supabase,
+      request,
+      String(body.businessId || "").trim()
+    );
+
+    if (error) {
+      if (error === "Unauthorized.") return unauthorizedResponse();
+      return NextResponse.json({ success: false, error }, { status: error === "Business not found." ? 404 : 500 });
+    }
+
+    if (business.whatsapp_connected !== true) {
+      return NextResponse.json({ success: false, error: "Connect WhatsApp before previewing the selected business voice." }, { status: 409 });
+    }
+
+    const access = getVoiceAccess(business);
+    if (!access.allowed) {
+      return NextResponse.json({ success: false, code: access.reason, error: "Voice preview is available on an active Business or Pro plan." }, { status: 403 });
+    }
+
+    const settings = normalizeSettings(await loadVoiceSettings(supabase, business));
+    const gender = ALLOWED_GENDERS.has(body.voice_gender) ? body.voice_gender : settings.voice_gender;
+    const accent = ALLOWED_ACCENTS.has(body.voice_accent) ? body.voice_accent : settings.voice_accent;
+    const voice = VOICES[gender] || VOICES.female;
+    const apiKey = process.env.OPENAI_API_KEY;
+    const model = process.env.OPENAI_TTS_MODEL || "gpt-4o-mini-tts";
+    const format = process.env.OPENAI_TTS_FORMAT || "mp3";
+    if (!apiKey) return NextResponse.json({ success: false, error: "OPENAI_API_KEY is not configured." }, { status: 500 });
+    if (!/gpt-4o-mini-tts/i.test(model)) return NextResponse.json({ success: false, error: "Set OPENAI_TTS_MODEL=gpt-4o-mini-tts to use the same accent instructions as WhatsApp." }, { status: 500 });
+
+    const input = "Hello! Welcome to Sodah. How can I help you today? I can answer questions, share our products and promotions, and help you book an appointment.";
+    const accentInstructions = {
+      american: "Accent target: General American English, not a generic international accent. Use recognizably American vowel quality, rhotic R sounds, American T-flapping where natural, and American stress and reductions in ordinary connected speech. Use the rhythm and intonation of a friendly American receptionist speaking spontaneously to one customer. Keep the accent consistent from the first word to the last; do not drift into British, Australian, Irish, Nigerian, Ghanaian, or other English varieties. Do not exaggerate or parody the accent.",
+      uk: "Accent target: contemporary standard Southern British English (modern RP/standard British), not American English and not a theatrical old-fashioned British voice. Use non-rhotic pronunciation in ordinary words, British vowel qualities, British consonant patterns, and natural British stress, linking and intonation. Keep the accent recognizably British throughout; do not drift into American, Scottish, Irish, Australian, Nigerian, or Ghanaian pronunciation. Sound like a real, relaxed British professional, never a caricature.",
+      dubai: "Accent target: professional English commonly heard in Dubai and the UAE, with a subtle, natural Gulf-region influence and internationally clear pronunciation. Use measured, crisp articulation and the conversational rhythm of a multilingual UAE-based professional; do not imitate Arabic words or insert Arabic phrases unless they are in the text. Do not sound like a stereotyped accent, and do not default to strongly American or strongly British regional pronunciation. Keep this UAE/Dubai English character consistent throughout the reply.",
+      nigerian: "Accent target: recognizably Nigerian English, not a generic African or British accent. Use natural Nigerian English rhythm, syllable timing, stress and vowel/consonant patterns, with the confident conversational flow of a Nigerian professional speaking to a customer. Keep the pronunciation clear and authentic without caricature, overstatement, or forced slang; do not add Nigerian expressions that are not in the supplied text. Do not drift into American, British, Ghanaian, or generic international pronunciation.",
+      ghanaian: "Accent target: recognizably Ghanaian English, distinct from Nigerian English and generic international English. Use natural Ghanaian English rhythm, stress, vowel/consonant patterns and calm conversational flow, like a Ghanaian professional speaking directly to a customer. Keep the accent authentic and easy to understand without caricature, exaggerated syllables, or forced slang; do not add expressions absent from the supplied text. Do not drift into American, British, Nigerian, or generic international pronunciation.",
+      african: "Accent target: natural pan-African international English, with a clearly African English cadence but without pretending that all African accents are identical. Use warm, steady, conversational rhythm and clear pronunciation; avoid a strongly American or British default. Do not imitate a specific country unless the selected accent is Nigerian or Ghanaian; do not caricature or exaggerate any accent. Keep the chosen broad African English character consistent throughout."
+    };
+    const instructions = [
+      "Deliver this as spontaneous, one-to-one human conversation, not as text being read aloud.",
+      "Sound warm, grounded, attentive, emotionally natural and quietly confident, like an experienced receptionist responding to a real customer on WhatsApp.",
+      "Use fluid connected speech, natural contractions where the written words already allow them, subtle phrase-level pauses, and varied sentence rhythm.",
+      "Allow natural pitch movement and emphasis to follow the meaning; avoid a repeated sing-song pattern, flat cadence, or identical intonation on every sentence.",
+      "Use a comfortable everyday speaking pace with slight natural variation. Do not slow every word down, over-enunciate, or add theatrical breaths.",
+      "Questions should sound genuinely curious; statements should land naturally. Match the emotional tone to the meaning rather than sounding permanently cheerful.",
+      "Keep the performance understated and believable: no announcer voice, audiobook delivery, sales performance, exaggerated enthusiasm, artificial smiling voice, or call-centre sing-song.",
+      "Keep the selected voice character and requested accent consistent for the entire clip.",
+      "Speak only the supplied words. Do not add a greeting, filler, explanation, sound effect, or extra sentence.",
+      "Speak the supplied text in English. Preserve the exact wording and do not translate or add words.",
+      gender === "male" ? "Use a polished, natural adult male speaking voice." : "Use a polished, natural adult female speaking voice.",
+      accentInstructions[accent]
+    ].join(" ");
+
+    const tts = await fetch("https://api.openai.com/v1/audio/speech", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ model, voice, input, response_format: format, speed: 0.98, instructions })
+    });
+    if (!tts.ok) {
+      const raw = await tts.text();
+      let data = {}; try { data = raw ? JSON.parse(raw) : {}; } catch {}
+      throw new Error(data?.error?.message || `Voice preview failed with status ${tts.status}.`);
+    }
+    const audio = await tts.arrayBuffer();
+    if (!audio.byteLength) throw new Error("Voice preview returned an empty audio file.");
+    const mime = format === "wav" ? "audio/wav" : format === "opus" ? "audio/opus" : format === "aac" ? "audio/aac" : format === "flac" ? "audio/flac" : "audio/mpeg";
+    return new Response(audio, { status: 200, headers: { "Content-Type": mime, "Content-Length": String(audio.byteLength), "Cache-Control": "no-store" } });
+  } catch (error) {
+    console.error("[Voice Settings] Preview failed:", error);
+    return NextResponse.json({ success: false, error: error?.message || "Unable to generate voice preview." }, { status: 500 });
+  }
+}
+
 /* ============================================================
    PATCH VOICE SETTINGS
 ============================================================ */

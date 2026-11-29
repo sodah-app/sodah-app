@@ -363,12 +363,15 @@ function getVoiceAccess(business) {
   const expiryTime = expiryValue ? new Date(expiryValue).getTime() : null;
   const expiryValid = expiryTime === null || Number.isFinite(expiryTime);
   const notExpired = expiryTime === null || (Number.isFinite(expiryTime) && expiryTime > Date.now());
-  const isBusinessPlan = plan === "business";
+  // The Voice Settings page advertises customization on Business and Pro.
+  // Keep the server-side rule aligned with that UI so Pro customers are not
+  // incorrectly rejected by the API.
+  const isEligiblePlan = plan === "business" || plan === "pro";
   const isActive = status === "active";
-  const allowed = isBusinessPlan && isActive && expiryValid && notExpired;
+  const allowed = isEligiblePlan && isActive && expiryValid && notExpired;
 
   let reason = null;
-  if (!isBusinessPlan) reason = "BUSINESS_PLAN_REQUIRED";
+  if (!isEligiblePlan) reason = "VOICE_PLAN_REQUIRED";
   else if (!isActive) reason = "SUBSCRIPTION_INACTIVE";
   else if (!expiryValid || !notExpired) reason = "SUBSCRIPTION_EXPIRED";
 
@@ -603,7 +606,7 @@ export async function PATCH(request) {
     }
 
     /*
-     * Voice selection is restricted to an active Business plan.
+     * Voice selection is restricted to an active Business or Pro plan.
      * This check is server-side and cannot be bypassed by the UI.
      */
 
@@ -620,7 +623,7 @@ export async function PATCH(request) {
             ? "Your subscription has expired. Renew your Business plan to change voice settings."
             : voiceAccess.reason === "SUBSCRIPTION_INACTIVE"
               ? "Your subscription is not active. Activate your Business plan to change voice settings."
-              : "Voice selection is available only on an active Business plan. Please upgrade to Business.",
+              : "Voice customization is available only on an active Business or Pro plan. Please upgrade your plan.",
         },
         { status: 403 }
       );

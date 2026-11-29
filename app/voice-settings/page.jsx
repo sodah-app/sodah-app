@@ -2760,14 +2760,14 @@ function VoiceSettingsContent() {
 
             {/* Hero mini stats */}
 
-            <div className="mt-5 grid gap-3 sm:grid-cols-3">
+            <div className="mt-5 grid w-full min-w-0 grid-cols-1 gap-3 sm:grid-cols-3">
 
               <button
                 type="button"
                 onClick={() => document.getElementById("voice-products-section")?.scrollIntoView({ behavior: "smooth", block: "start" })}
-                className="group relative flex min-h-[112px] items-center gap-4 overflow-hidden rounded-2xl border border-cyan-300/80 bg-gradient-to-br from-sky-500 via-blue-600 to-blue-700 p-4 text-left text-white shadow-[0_12px_28px_rgba(14,165,233,0.22)] transition duration-200 hover:-translate-y-0.5 hover:shadow-[0_16px_34px_rgba(14,165,233,0.32)] focus:outline-none focus:ring-2 focus:ring-cyan-200"
+                className="group relative flex min-h-[112px] w-full min-w-0 items-center gap-4 overflow-hidden rounded-2xl border border-cyan-300/80 bg-gradient-to-br from-sky-500 via-blue-600 to-blue-700 p-4 text-left text-white shadow-[0_12px_28px_rgba(14,165,233,0.22)] transition duration-200 hover:-translate-y-0.5 hover:shadow-[0_16px_34px_rgba(14,165,233,0.32)] focus:outline-none focus:ring-2 focus:ring-cyan-200"
               >
-                <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-cyan-300/25 text-3xl ring-1 ring-white/25">▣</span>
+                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-cyan-300/25 text-3xl ring-1 ring-white/25">▣</span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-[10px] font-black uppercase tracking-[0.2em] text-cyan-100">Products</span>
                   <span className="mt-1 block text-2xl font-black">{products.length}</span>
@@ -2779,9 +2779,9 @@ function VoiceSettingsContent() {
               <button
                 type="button"
                 onClick={() => document.getElementById("voice-knowledge-section")?.scrollIntoView({ behavior: "smooth", block: "start" })}
-                className="group relative flex min-h-[112px] items-center gap-4 overflow-hidden rounded-2xl border border-amber-300/90 bg-gradient-to-br from-amber-400 via-orange-500 to-orange-600 p-4 text-left text-white shadow-[0_12px_28px_rgba(249,115,22,0.22)] transition duration-200 hover:-translate-y-0.5 hover:shadow-[0_16px_34px_rgba(249,115,22,0.32)] focus:outline-none focus:ring-2 focus:ring-amber-200"
+                className="group relative flex min-h-[112px] w-full min-w-0 items-center gap-4 overflow-hidden rounded-2xl border border-amber-300/90 bg-gradient-to-br from-amber-400 via-orange-500 to-orange-600 p-4 text-left text-white shadow-[0_12px_28px_rgba(249,115,22,0.22)] transition duration-200 hover:-translate-y-0.5 hover:shadow-[0_16px_34px_rgba(249,115,22,0.32)] focus:outline-none focus:ring-2 focus:ring-amber-200"
               >
-                <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-yellow-200/30 text-3xl ring-1 ring-white/25">◇</span>
+                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-yellow-200/30 text-3xl ring-1 ring-white/25">◇</span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-[10px] font-black uppercase tracking-[0.2em] text-amber-50">Offers</span>
                   <span className="mt-1 block text-2xl font-black">{promotions.length}</span>
@@ -2793,9 +2793,9 @@ function VoiceSettingsContent() {
               <button
                 type="button"
                 onClick={() => document.getElementById("voice-profile-section")?.scrollIntoView({ behavior: "smooth", block: "start" })}
-                className="group relative flex min-h-[112px] items-center gap-4 overflow-hidden rounded-2xl border border-fuchsia-300/80 bg-gradient-to-br from-fuchsia-500 via-purple-600 to-violet-700 p-4 text-left text-white shadow-[0_12px_28px_rgba(168,85,247,0.24)] transition duration-200 hover:-translate-y-0.5 hover:shadow-[0_16px_34px_rgba(168,85,247,0.34)] focus:outline-none focus:ring-2 focus:ring-purple-200"
+                className="group relative flex min-h-[112px] w-full min-w-0 items-center gap-4 overflow-hidden rounded-2xl border border-fuchsia-300/80 bg-gradient-to-br from-fuchsia-500 via-purple-600 to-violet-700 p-4 text-left text-white shadow-[0_12px_28px_rgba(168,85,247,0.24)] transition duration-200 hover:-translate-y-0.5 hover:shadow-[0_16px_34px_rgba(168,85,247,0.34)] focus:outline-none focus:ring-2 focus:ring-purple-200"
               >
-                <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-fuchsia-200/25 text-3xl ring-1 ring-white/25">〽</span>
+                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-fuchsia-200/25 text-3xl ring-1 ring-white/25">〽</span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-[10px] font-black uppercase tracking-[0.2em] text-purple-100">Voice</span>
                   <span className="mt-1 block text-2xl font-black">{selectedGender.title}</span>

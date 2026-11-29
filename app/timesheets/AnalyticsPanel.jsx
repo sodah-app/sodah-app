@@ -35,16 +35,24 @@ function monthEndISO(iso) {
 
 function actualWorkedFor(row, now = new Date()) {
   const status = String(row.status || "").trim().toLowerCase();
-  if (!["present", "working", "waiting"].includes(status)) return 0;
   const accumulated = Number(row.workedHours || 0);
-  // A completed shift is already stored in workedHours; never count it twice.
-  if (row.checkOut) return accumulated || hrs(row.checkIn, row.checkOut);
-  if (!row.checkIn) return accumulated;
+  if (!["present", "working", "waiting", "checkout pending"].includes(status)) return accumulated;
+  if (row.checkOut && accumulated > 0) return accumulated;
+  if (!row.checkIn || status === "waiting") return accumulated;
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  // An old, unclosed row must not keep accumulating hours on later days.
   if (row.date && row.date !== today) return accumulated;
-  const start = status === "waiting" ? (row.earningStartAt || row.checkIn) : row.checkIn;
-  return accumulated + hrs(start, now.toTimeString().slice(0, 5));
+  const rules = row.attendanceSettings || {};
+  const automatic = rules.mode === "automatic";
+  const rule = rules.autoRule || "hour-to-hour";
+  const start = automatic && rule !== "any-hour-to-any" ? (row.earningStartAt || rules.workStart || row.checkIn) : row.checkIn;
+  let end = row.checkOut || row.earningStoppedAt || now.toTimeString().slice(0, 5);
+  if (automatic && rule === "hour-to-hour") {
+    const [h, m] = String(rules.workStart || "08:00").split(":").map(Number);
+    const mins = h * 60 + m + Number(rules.defaultHours || row.hours || 8) * 60;
+    const scheduledEnd = rules.workEnd || `${String(Math.floor((mins % 1440) / 60)).padStart(2,"0")}:${String(Math.floor(mins % 60)).padStart(2,"0")}`;
+    if (!row.checkOut && end > scheduledEnd) end = scheduledEnd;
+  }
+  return accumulated + hrs(start, end);
 }
 
 function earningFor(row, settings, now = new Date()) {
@@ -85,8 +93,13 @@ function AnalyticsPanel({ sheets, settings, onClose }) {
   }, []);
 
   const allRows = useMemo(
-    () => (sheets || []).flatMap(s => Array.isArray(s.rows) ? s.rows : []).filter(r => (r.name || r.employeeId) && r.date),
-    [sheets]
+    () => (sheets || []).flatMap(s => (Array.isArray(s.rows) ? s.rows : []).map(r => ({
+      ...r,
+      _sheetPaySettings: { ...settings, ...(s.paySettings || {}) },
+      _sheetWorkSettings: { ...settings, ...(s.workSettings || {}) },
+      _sheetId: s.id,
+    }))).filter(r => (r.name || r.employeeId) && r.date),
+    [sheets, settings]
   );
 
   const employeeOptions = useMemo(() => {
@@ -133,10 +146,10 @@ function AnalyticsPanel({ sheets, settings, onClose }) {
   );
   const actualHours = periodRows.reduce((a, r) => a + actualWorkedFor(r, liveClock), 0);
   const scheduledHours = periodRows.filter(r => !isAbsent(r) && !isOffDay(r))
-    .reduce((a, r) => a + Number(r.hours || settings.defaultHours || 0), 0);
+    .reduce((a, r) => a + Number(r.hours || r._sheetWorkSettings?.defaultHours || settings.defaultHours || 0), 0);
   const otHours = periodRows.reduce((a, r) => a + Number(r.ot || 0), 0);
-  const actualEarning = periodRows.reduce((a, r) => a + earningFor(r, settings, liveClock), 0);
-  const expectedEarning = periodRows.reduce((a, r) => a + expectedEarningFor(r, settings), 0);
+  const actualEarning = periodRows.reduce((a, r) => a + earningFor(r, r._sheetPaySettings || settings, liveClock), 0);
+  const expectedEarning = periodRows.reduce((a, r) => a + expectedEarningFor(r, r._sheetPaySettings || settings), 0);
   const earningCut = Math.max(0, expectedEarning - actualEarning);
   const currency = settings.currency;
 
@@ -146,10 +159,10 @@ function AnalyticsPanel({ sheets, settings, onClose }) {
       employees: new Set(rows.map(r => r.employeeId || r.name).filter(Boolean)).size,
       hours: rows.reduce((a, r) => a + actualWorkedFor(r, liveClock), 0),
       scheduled: rows.filter(r => !isAbsent(r) && !isOffDay(r))
-        .reduce((a, r) => a + Number(r.hours || settings.defaultHours || 0), 0),
+        .reduce((a, r) => a + Number(r.hours || r._sheetWorkSettings?.defaultHours || settings.defaultHours || 0), 0),
       ot: rows.reduce((a, r) => a + Number(r.ot || 0), 0),
-      earning: rows.reduce((a, r) => a + earningFor(r, settings, liveClock), 0),
-      expected: rows.reduce((a, r) => a + expectedEarningFor(r, settings), 0)
+      earning: rows.reduce((a, r) => a + earningFor(r, r._sheetPaySettings || settings, liveClock), 0),
+      expected: rows.reduce((a, r) => a + expectedEarningFor(r, r._sheetPaySettings || settings), 0)
     });
     if (period === "year") {
       const year = Number(range.start.slice(0, 4));
@@ -196,7 +209,7 @@ function AnalyticsPanel({ sheets, settings, onClose }) {
       const item = map.get(key) || { key, name: r.name || r.employeeId || "Employee", employeeId: r.employeeId || "—", hours: 0, ot: 0, earning: 0 };
       item.hours += actualWorkedFor(r, liveClock);
       item.ot += Number(r.ot || 0);
-      item.earning += earningFor(r, settings, liveClock);
+      item.earning += earningFor(r, r._sheetPaySettings || settings, liveClock);
       map.set(key, item);
     });
     return [...map.values()].sort((a, b) => b.hours - a.hours || b.earning - a.earning).slice(0, 5);

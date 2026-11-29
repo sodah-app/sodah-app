@@ -430,6 +430,10 @@ export default function AutomationPage() {
   const [loginName, setLoginName] =
     useState("");
 
+  const [platformChoiceRequired, setPlatformChoiceRequired] = useState(false);
+  const [existingBusinessAccount, setExistingBusinessAccount] = useState(null);
+  const [userIdForAttendance, setUserIdForAttendance] = useState("");
+
   const [error, setError] = useState("");
   const [shake, setShake] = useState(false);
   const [invalidFields, setInvalidFields] =
@@ -509,6 +513,8 @@ export default function AutomationPage() {
         }
 
         const user = session?.user;
+
+        if (user?.id && mounted) setUserIdForAttendance(user.id);
 
         if (!user) {
           router.replace("/login");
@@ -736,6 +742,16 @@ export default function AutomationPage() {
             // Local persistence is optional.
           }
 
+          // Desktop users choose a workspace after login. Mobile keeps the
+          // existing login/onboarding behavior unchanged.
+          if (window.matchMedia("(min-width: 768px)").matches && mounted) {
+            setExistingBusinessAccount(existingBusiness);
+            setPlatformChoiceRequired(true);
+            setCheckingAccount(false);
+            setInitializing(false);
+            return;
+          }
+
           if (hasActiveSubscription(existingBusiness)) {
             router.replace(
               `/channels?businessId=${encodeURIComponent(
@@ -768,6 +784,10 @@ export default function AutomationPage() {
         }
 
         if (mounted) {
+          if (window.matchMedia("(min-width: 768px)").matches) {
+            setExistingBusinessAccount(null);
+            setPlatformChoiceRequired(true);
+          }
           setCheckingAccount(false);
           setInitializing(false);
         }
@@ -1409,6 +1429,24 @@ export default function AutomationPage() {
       }
     };
 
+  const openAttendanceManagement = () => {
+    try {
+      if (userIdForAttendance) localStorage.setItem("user_id", userIdForAttendance);
+      if (existingBusinessAccount?.business_id) localStorage.setItem("business_id", String(existingBusinessAccount.business_id));
+      localStorage.setItem("sodah_platform", "attendance");
+    } catch {}
+    router.push("/attendance");
+  };
+
+  const continueFullPlatform = () => {
+    try { localStorage.setItem("sodah_platform", "full"); } catch {}
+    setPlatformChoiceRequired(false);
+    if (!existingBusinessAccount?.business_id) return;
+    const businessId = String(existingBusinessAccount.business_id).trim();
+    if (hasActiveSubscription(existingBusinessAccount)) router.replace(`/channels?businessId=${encodeURIComponent(businessId)}`);
+    else router.replace(`/subscription?businessId=${encodeURIComponent(businessId)}&returnTo=channels`);
+  };
+
   /* ==========================================================================
      INITIAL LOADING
      ========================================================================== */
@@ -1483,6 +1521,39 @@ export default function AutomationPage() {
             .premiumLoadingRing, .premiumLoadingBar { animation-duration: 4s; }
           }
         `}</style>
+      </main>
+    );
+  }
+
+  if (platformChoiceRequired) {
+    return (
+      <main className="min-h-screen w-full overflow-hidden bg-[#050816] px-5 py-12 text-white md:px-10">
+        <div className="pointer-events-none fixed inset-0" aria-hidden="true">
+          <div className="absolute -left-24 -top-24 h-80 w-80 rounded-full bg-violet-600/20 blur-[120px]" />
+          <div className="absolute -bottom-32 -right-20 h-96 w-96 rounded-full bg-emerald-500/15 blur-[140px]" />
+        </div>
+        <section className="relative mx-auto flex min-h-[75vh] max-w-5xl flex-col justify-center">
+          <div className="mb-10 text-center">
+            <div className="mb-4 inline-flex items-center rounded-full border border-white/10 bg-white/[0.04] px-4 py-2 text-xs font-semibold tracking-wide text-white/60">SODAH WORKSPACE</div>
+            <h1 className="text-3xl font-black tracking-tight sm:text-4xl md:text-5xl">Choose your platform</h1>
+            <p className="mx-auto mt-4 max-w-2xl text-sm leading-6 text-white/55 sm:text-base">Choose the workspace you want to access. You can use attendance management without setting up business automation.</p>
+          </div>
+          <div className="grid gap-5 md:grid-cols-2">
+            <button type="button" onClick={continueFullPlatform} className="group rounded-[28px] border border-violet-400/30 bg-gradient-to-br from-violet-500/15 to-slate-900/90 p-7 text-left shadow-2xl shadow-violet-950/20 transition hover:-translate-y-1 hover:border-violet-300/70 hover:bg-violet-500/20 md:p-9">
+              <span className="mb-7 grid h-14 w-14 place-items-center rounded-2xl bg-violet-500/20 text-2xl">✦</span>
+              <span className="block text-2xl font-extrabold">Full Platform</span>
+              <span className="mt-3 block text-sm leading-6 text-white/55">Business automation, WhatsApp management, appointments, scheduled customer and team messages, reports, business updates, invoices, leads and the existing workspace.</span>
+              <span className="mt-8 inline-flex items-center rounded-xl bg-violet-600 px-5 py-3 text-sm font-bold text-white">Continue to Full Platform <span className="ml-2">→</span></span>
+            </button>
+            <button type="button" onClick={openAttendanceManagement} className="group rounded-[28px] border border-emerald-400/30 bg-gradient-to-br from-emerald-500/15 to-slate-900/90 p-7 text-left shadow-2xl shadow-emerald-950/20 transition hover:-translate-y-1 hover:border-emerald-300/70 hover:bg-emerald-500/20 md:p-9">
+              <span className="mb-7 grid h-14 w-14 place-items-center rounded-2xl bg-emerald-500/20 text-2xl">◷</span>
+              <span className="block text-2xl font-extrabold">Attendance Management</span>
+              <span className="mt-3 block text-sm leading-6 text-white/55">Face scanning, employee attendance, timesheets, equipment management, admin attendance dashboard, analytics, reports and spreadsheet tools.</span>
+              <span className="mt-8 inline-flex items-center rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white">Open Attendance <span className="ml-2">→</span></span>
+            </button>
+          </div>
+          <p className="mt-8 text-center text-xs text-white/35">Your platform choice does not change your login account.</p>
+        </section>
       </main>
     );
   }

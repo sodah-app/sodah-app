@@ -100,10 +100,16 @@ export function workedFor(row, settings) {
 }
 
 export function actualWorkedFor(row) {
-  if (row.status !== "Present") return 0;
   const accumulated = Number(row.workedHours || 0);
-  if (!row.checkIn) return accumulated;
-  return accumulated + hrs(row.checkIn, row.checkOut || localTime());
+  if (row.checkOut && accumulated > 0) return accumulated;
+  if (["Absent", "Off-day", "Waiting"].includes(row.status) || !row.checkIn) return accumulated;
+  // Hour-to-hour attendance always accrues from the configured start and is
+  // capped at the configured end, even when manual checkout is still pending.
+  const attendance = row.attendanceSettings || {};
+  const isFixedShift = attendance.mode === "automatic" && attendance.autoRule === "hour-to-hour";
+  const earningStart = row.earningStartAt || (isFixedShift ? attendance.workStart : row.checkIn) || row.checkIn;
+  const stopAt = row.checkOut || row.earningStoppedAt || (isFixedShift ? attendance.workEnd : "") || localTime();
+  return accumulated + hrs(earningStart, stopAt);
 }
 
 export function earningFor(row, settings) {
@@ -199,6 +205,9 @@ const DEFAULT_SETTINGS = {
   autoRule: "hour-to-hour",
   workStart: "08:00",
   workEnd: "16:00",
+  autoCheckout: false,
+  lateCheckInTime: "08:15",
+  latePendingMinutes: 30,
   offDayEarning: 0,
   absentEarning: 0,
   accent: "#10B981",
@@ -342,20 +351,45 @@ return { EquipmentPanel };
 
 
 
-export default function TimeSheetMain() {
+export default function TimeSheetMain({ attendanceWorkspace = false } = {}) {
   // General Sheet now provides range selection, cell formatting and a persistent trash bin.
 
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [sheets, setSheets] = useState([]);
   const [activeId, setActiveId] = useState("");
-  const [openPanel, setOpenPanel] = useState("general");
+  const [openPanel, setOpenPanel] = useState(attendanceWorkspace ? null : "general");
+  const [directFaceScanMode, setDirectFaceScanMode] = useState(false);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("faceScan") === "1") {
+      setDirectFaceScanMode(true);
+      setOpenPanel("face");
+      return;
+    }
+    const requestedSection = params.get("section");
+    const sectionMap = {
+      attendance: null,
+      employee: null,
+      timesheet: null,
+      general: "general",
+      sheets: "general",
+      face: "face",
+      analytics: "analytics",
+      calendar: "calendar",
+      reports: "reports",
+      settings: "settings",
+      tools: "equipment",
+      equipment: "equipment",
+    };
+    if (requestedSection && Object.prototype.hasOwnProperty.call(sectionMap, requestedSection)) {
+      setOpenPanel(sectionMap[requestedSection]);
+    }
+  }, []);
   const [sheetMenuOpen, setSheetMenuOpen] = useState(false);
-  const [sodaToolsOpen, setSodaToolsOpen] = useState(false);
   const [faceKioskLocked, setFaceKioskLocked] = useState(() => { try { return localStorage.getItem("sodah-face-kiosk-locked") === "1"; } catch { return false; } });
   useEffect(() => { try { localStorage.setItem("sodah-face-kiosk-locked", faceKioskLocked ? "1" : "0"); } catch {} }, [faceKioskLocked]);
   const [autoSaveEnabled, setAutoSaveEnabled] = useState(true);
   const cloudReadyRef = useRef(false);
-  const sodaToolsRef = useRef(null);
   const [sheetTabMenu, setSheetTabMenu] = useState(null);
   const [search, setSearch] = useState("");
   const [toast, setToast] = useState(null);
@@ -370,13 +404,6 @@ export default function TimeSheetMain() {
   const [reportEmployee, setReportEmployee] = useState("all");
   const [reportMore, setReportMore] = useState(false);
   const [reportText, setReportText] = useState("");
-  useEffect(() => {
-    const closeMenu = (event) => { if (sodaToolsRef.current && !sodaToolsRef.current.contains(event.target)) setSodaToolsOpen(false); };
-    const closeOnEscape = (event) => { if (event.key === "Escape") setSodaToolsOpen(false); };
-    document.addEventListener("pointerdown", closeMenu, true);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => { document.removeEventListener("pointerdown", closeMenu, true); document.removeEventListener("keydown", closeOnEscape); };
-  }, []);
   const [calendarCursor, setCalendarCursor] = useState(new Date());
   const [attendanceTrash, setAttendanceTrash] = useState([]);
   const [binOpen, setBinOpen] = useState(false);
@@ -581,7 +608,62 @@ export default function TimeSheetMain() {
     return () => clearTimeout(t);
   }, [celebrate]);
 
+  // Settings-driven attendance clock. Each sheet may override the global
+  // schedule; early arrivals wait, scheduled start activates work, and the
+  // scheduled end always stops paid time regardless of auto-checkout.
+  useEffect(() => {
+    if (!clockReady) return;
+    const now = localTime();
+    setSheets(previous => {
+      let anyChanged = false;
+      const nextSheets = previous.map(sh => {
+        const work = { ...settings, ...(sh.workSettings || {}) };
+        if (work.mode !== "automatic" || work.autoRule !== "hour-to-hour") return sh;
+        const start = work.workStart || "08:00";
+        const end = work.workEnd || shiftEndFromStart(start, work.defaultHours || 8);
+        let sheetChanged = false;
+        const rows = sh.rows.map(row => {
+          if (!row.checkIn || row.date !== todayISO() || row.checkOut || ["Absent", "Off-day"].includes(row.status)) return row;
+          const attendanceSettings = {
+            mode: work.mode, autoRule: work.autoRule, workStart: start, workEnd: end,
+            defaultHours: Number(work.defaultHours || row.hours || 8),
+            autoCheckout: Boolean(work.autoCheckout), lateCheckInTime: work.lateCheckInTime || start,
+            latePendingMinutes: Number(work.latePendingMinutes ?? 30)
+          };
+          if (now < start) {
+            if (row.status !== "Waiting" || row.earningStartAt !== start || !row.attendanceSettings) {
+              sheetChanged = true;
+              return { ...row, status: "Waiting", earningStartAt: start, attendanceSettings };
+            }
+            return row;
+          }
+          if (now >= end) {
+            if (work.autoCheckout) {
+              sheetChanged = true;
+              const worked = Number(row.workedHours || 0) + hrs(start, end);
+              return { ...row, checkOut: end, earningStoppedAt: end, workedHours: worked, status: "Present", earningStartAt: start, attendanceSettings };
+            }
+            if (row.status !== "Present" || row.earningStoppedAt !== end || !row.attendanceSettings) {
+              sheetChanged = true;
+              return { ...row, status: "Present", earningStoppedAt: end, earningStartAt: start, attendanceSettings };
+            }
+            return row;
+          }
+          if (row.status !== "Working" || row.earningStartAt !== start || !row.attendanceSettings) {
+            sheetChanged = true;
+            return { ...row, status: "Working", earningStartAt: start, earningStoppedAt: "", attendanceSettings };
+          }
+          return row;
+        });
+        if (sheetChanged) anyChanged = true;
+        return sheetChanged ? { ...sh, rows } : sh;
+      });
+      return anyChanged ? nextSheets : previous;
+    });
+  }, [clock, clockReady, settings, setSheets]);
+
   const sheet = sheets.find(s => s.id === activeId) || sheets[0];
+  const activeWorkSettings = { ...settings, ...(sheet?.workSettings || {}) };
 
   const updateSheet = (fn) => {
     if (!sheet) return;
@@ -609,18 +691,21 @@ export default function TimeSheetMain() {
   }, [sheet, search]);
 
   const totals = useMemo(() => {
-    const rows = sheets.flatMap(s => s.rows);
+    // Summary cards belong to the currently selected sheet, not all sheets combined.
+    const rows = sheet?.rows || [];
     const namedRows = rows.filter(r => r.name || r.employeeId);
     return {
       employees: new Set(rows.map(r => r.employeeId || r.name).filter(Boolean)).size,
+      working: rows.filter(r => r.status === "Working" || (r.checkIn && !r.checkOut && r.status !== "Waiting" && r.status !== "Absent" && r.status !== "Off-day")).length,
+      waiting: rows.filter(r => r.status === "Waiting" && r.checkIn && !r.checkOut).length,
       worked: rows.reduce((a,r) => a + actualWorkedFor(r), 0),
-      scheduled: namedRows.filter(r => r.status !== "Absent").reduce((a,r) => a + Number(r.hours || settings.defaultHours || 0), 0),
+      scheduled: namedRows.filter(r => r.status !== "Absent" && r.status !== "Off-day").reduce((a,r) => a + Number(r.hours || settings.defaultHours || 0), 0),
       ot: rows.reduce((a,r) => a + Number(r.ot || 0), 0),
       absents: rows.filter(r => r.status === "Absent").length,
       earning: rows.reduce((a,r) => a + earningFor(r, settings), 0),
       expectedEarning: namedRows.reduce((a,r) => a + expectedEarningFor(r, settings), 0)
     };
-  }, [sheets, settings]);
+  }, [sheet, settings, clock]);
 
   const notify = (title, message, type = "success") => setToast({ title, message, type });
 
@@ -755,7 +840,18 @@ export default function TimeSheetMain() {
       return false;
     }
 
+    const targetSheet = sheets.find(item => item.id === targetSheetId);
+    const work = { ...settings, ...(targetSheet?.workSettings || {}) };
     const now = localTime();
+    const fixedShift = work.mode === "automatic" && work.autoRule === "hour-to-hour";
+    const scheduledStart = work.workStart || "08:00";
+    const scheduledEnd = work.workEnd || shiftEndFromStart(scheduledStart, work.defaultHours || row.hours || 8);
+    const attendanceSettings = fixedShift ? {
+      mode: work.mode, autoRule: work.autoRule, workStart: scheduledStart, workEnd: scheduledEnd,
+      defaultHours: Number(work.defaultHours || row.hours || 8), autoCheckout: Boolean(work.autoCheckout),
+      lateCheckInTime: work.lateCheckInTime || scheduledStart,
+      latePendingMinutes: Number(work.latePendingMinutes ?? 30)
+    } : undefined;
 
     // A completed shift is ready to start another check-in. The previous
     // worked time remains stored on the same day and is accumulated.
@@ -766,7 +862,10 @@ export default function TimeSheetMain() {
           ...r,
           checkIn: now,
           checkOut: "",
-          status: "Present"
+          earningStartAt: fixedShift ? scheduledStart : now,
+          earningStoppedAt: "",
+          attendanceSettings,
+          status: fixedShift && now < scheduledStart ? "Waiting" : (fixedShift ? "Working" : "Present")
         } : r)
       }));
       notify("Check-in successful", `${row.name || row.employeeId} checked in again at ${now}. Previous hours remain recorded for ${row.date}.`);
@@ -780,19 +879,21 @@ export default function TimeSheetMain() {
           ...r,
           checkIn: now,
           checkOut: "",
-          status: "Present"
+          earningStartAt: fixedShift ? scheduledStart : now,
+          earningStoppedAt: "",
+          attendanceSettings,
+          status: fixedShift && now < scheduledStart ? "Waiting" : (fixedShift ? "Working" : "Present")
         } : r)
       }));
-      notify("Check-in successful", `${row.name || row.employeeId} checked in at ${now}.`);
+      notify("Check-in successful", `${row.name || row.employeeId} checked in at ${now}${fixedShift && now < scheduledStart ? " and is waiting for the scheduled start time" : "."}`);
       return true;
     }
 
     const elapsed = minutesSince(row.checkIn, now);
-    const required = settings.mode === "manual"
-      ? Number(settings.minimumCheckoutMinutes || 30)
-      : Number(settings.defaultHours || row.hours || 8) * 60;
+    const required = work.mode === "manual" ? Number(work.minimumCheckoutMinutes || 30) : Number(work.defaultHours || row.hours || 8) * 60;
+    const automaticEndReached = fixedShift ? now >= scheduledEnd : elapsed >= required;
 
-    if (elapsed < required) {
+    if (!(fixedShift ? automaticEndReached : elapsed >= required)) {
       const remaining = required - elapsed;
       notify(
         "Check-out not available",
@@ -805,16 +906,18 @@ export default function TimeSheetMain() {
     }
 
     const previousWorked = Number(row.workedHours || 0);
-    const shiftWorked = hrs(row.checkIn, now);
+    const earningStart = fixedShift ? scheduledStart : (row.earningStartAt || row.checkIn);
+    const effectiveCheckout = fixedShift ? scheduledEnd : now;
+    const shiftWorked = hrs(earningStart, effectiveCheckout);
     const totalWorked = previousWorked + shiftWorked;
-    const checked = { ...row, checkOut: now, workedHours: totalWorked, status: "Present" };
+    const checked = { ...row, checkOut: now, earningStoppedAt: fixedShift ? scheduledEnd : now, workedHours: totalWorked, status: "Present", attendanceSettings: attendanceSettings || row.attendanceSettings };
     const nextDate = nextDutyDate(row.date || todayISO());
 
     // Keep today's completed record and create the next-duty row. The completed
     // row's action immediately becomes Check In again if another shift is needed.
     setSheets(prev => prev.map(s => {
       if (s.id !== targetSheetId) return s;
-      const completedRows = s.rows.map(r => r.id === row.id ? { ...r, checkOut: now, workedHours: totalWorked, status: "Present" } : r);
+      const completedRows = s.rows.map(r => r.id === row.id ? { ...r, checkOut: now, earningStoppedAt: fixedShift ? scheduledEnd : now, workedHours: totalWorked, status: "Present", attendanceSettings: attendanceSettings || r.attendanceSettings } : r);
       const alreadyExists = completedRows.some(r =>
         r.date === nextDate &&
         (r.employeeId || r.name) &&
@@ -864,9 +967,33 @@ export default function TimeSheetMain() {
     const resolvedAction = action || (row.checkIn && !row.checkOut ? "check-out" : "check-in");
     if (resolvedAction === "check-in" && row.checkIn && !row.checkOut) return { success:false, action:resolvedAction, message:`${row.name || row.employeeId} is already checked in at ${row.checkIn}.` };
     if (resolvedAction === "check-out" && (!row.checkIn || row.checkOut)) return { success:false, action:resolvedAction, message:row.checkOut ? `This employee already checked out at ${row.checkOut}.` : "This employee has not checked in yet." };
+
+    // Enforce the same sheet-specific checkout window before face attendance
+    // can write anything. This prevents a rapid check-in/check-out cycle.
+    if (resolvedAction === "check-out") {
+      const targetSheet = sheets.find(item => item.id === match.sheetId);
+      const work = { ...settings, ...(targetSheet?.workSettings || {}) };
+      const now = localTime();
+      const fixedShift = work.mode === "automatic" && work.autoRule === "hour-to-hour";
+      const scheduledStart = work.workStart || "08:00";
+      const scheduledEnd = work.workEnd || shiftEndFromStart(scheduledStart, work.defaultHours || row.hours || 8);
+      const requiredMinutes = work.mode === "manual"
+        ? Number(work.minimumCheckoutMinutes || 30)
+        : Number(work.defaultHours || row.hours || 8) * 60;
+      const elapsedMinutes = minutesSince(row.checkIn, now);
+      const checkoutAllowed = fixedShift ? now >= scheduledEnd : elapsedMinutes >= requiredMinutes;
+      if (!checkoutAllowed) {
+        return {
+          success: false,
+          action: resolvedAction,
+          message: "Check-out is not available at the moment. Please contact the administrator for assistance."
+        };
+      }
+    }
+
     setActiveId(match.sheetId);
     const recorded = checkAction(row, match.sheetId);
-    if (!recorded) return { success:false, action:resolvedAction, message:"The existing attendance rules did not allow this action. Check the timesheet notification for the reason." };
+    if (!recorded) return { success:false, action:resolvedAction, message:"Check-out is not available at the moment. Please contact the administrator for assistance." };
     return { success:true, action:resolvedAction, time:localTime(), message:`${row.name || row.employeeId} ${resolvedAction === "check-in" ? "checked in" : "checked out"} successfully. The existing employee timesheet has been updated.` };
   };
 
@@ -1104,6 +1231,23 @@ export default function TimeSheetMain() {
   };
   const extendAttendanceSelection = (row, col) => {
     if (attendanceDragging) setAttendanceSelection(prev => ({ ...prev, end: { row, col } }));
+  };
+  const handleAttendanceGridKeyDown = (e, row, col) => {
+    const moves = { ArrowDown: [1, 0], ArrowUp: [-1, 0], ArrowRight: [0, 1], ArrowLeft: [0, -1] };
+    if (!moves[e.key]) return;
+    // Arrow keys navigate the editable sheet cells, not the browser/page.
+    e.preventDefault();
+    e.stopPropagation();
+    const [dr, dc] = moves[e.key];
+    const maxRow = Math.max(0, (sheet?.rows?.length || 1) - 1);
+    const maxCol = Math.max(0, attendanceColumnDefs.length - 1);
+    const next = { row: Math.max(0, Math.min(maxRow, row + dr)), col: Math.max(0, Math.min(maxCol, col + dc)) };
+    setAttendanceSelection(prev => ({ start: e.shiftKey ? prev.start : next, end: next }));
+    setAttendanceSelectedSheetIds([activeId]);
+    requestAnimationFrame(() => {
+      const target = document.querySelector(`[data-attendance-cell="${next.row}:${next.col}"]`);
+      target?.focus();
+    });
   };
 
   const rowHasEmployeeData = (row) => !!(
@@ -1533,6 +1677,21 @@ export default function TimeSheetMain() {
     });
     notify("Import complete", `${mapped.length} record(s) loaded from the top of the active sheet.`);
   };
+
+  if (directFaceScanMode && openPanel === "face") {
+    return (
+      <div className="ts-app" style={{ minHeight: "100dvh", padding: 0, background: "#080b16" }}>
+        <FaceAttendancePanel
+          employees={employees.map(r => ({ key: r.employeeId || r.name, name: r.name || r.employeeId, employeeId: r.employeeId || "" }))}
+          onAttendanceAction={handleFaceRecognized}
+          onClose={() => window.history.back()}
+          kioskLocked={faceKioskLocked}
+          onKioskLockChange={setFaceKioskLocked}
+          wallScanOnly
+        />
+      </div>
+    );
+  }
 
   return (
     <>
@@ -2878,28 +3037,36 @@ export default function TimeSheetMain() {
         .ts-app:not(.ts-dark) .ts-equipment-table thead th:last-child,
         .ts-app:not(.ts-dark) .ts-equipment-table tbody td:last-child { border-right:1px solid #8997a6 !important; }
       `}</style>
-      <div className={`ts-app ${pageScrolled ? "ts-page-scrolled" : ""} ${settings.theme === "dark" ? `ts-dark ts-dark-${settings.backgroundTheme || "blue"}` : ""}`} data-workspace-shell={openPanel === null || openPanel === "general" ? "sheet" : "panel"}>
+      <div className={`ts-app ts-attendance-shell ${pageScrolled ? "ts-page-scrolled" : ""} ${settings.theme === "dark" ? `ts-dark ts-dark-${settings.backgroundTheme || "blue"}` : ""}`} data-workspace-shell={openPanel === null || openPanel === "general" ? "sheet" : "panel"}>
+      {attendanceWorkspace && !directFaceScanMode && <aside className="sodah-attendance-sidebar" aria-label="Attendance workspace navigation">
+        <div className="sodah-attendance-sidebar-brand"><span className="sodah-attendance-brand-mark">✦</span><span className="sodah-attendance-brand-label">Sodah</span></div>
+        <div className="sodah-attendance-sidebar-scroll">
+          <div className="sodah-attendance-nav-group">
+            <span className="sodah-attendance-nav-caption">ATTENDANCE WORKSPACE</span>
+            {[
+              ["employee", "Employee Timesheet", FileText],
+              ["general", "General Sheets", SlidersHorizontal],
+              ["face", "Face Recognition", ScanFace],
+              ["analytics", "Analytics", BarChart3],
+              ["calendar", "Calendar", CalendarDays],
+              ["reports", "Reports", FileText],
+              ["settings", "Settings", Settings2],
+              ["equipment", "Tools Management", Package],
+            ].map(([key, label, Icon]) => {
+              const active = key === "employee" ? openPanel === null : key === "general" ? openPanel === "general" : openPanel === key || (key === "equipment" && openPanel === "equipment");
+              return <button key={key} type="button" className={`sodah-attendance-nav-item ${active ? "active" : ""}`} onClick={() => { setOpenPanel(key === "employee" ? null : key); window.history.replaceState({}, "", `${window.location.pathname}?section=${key}`); }} title={label}>
+                <Icon size={18}/><span className="sodah-attendance-nav-label">{label}</span>
+              </button>;
+            })}
+            <button type="button" className="sodah-attendance-nav-item" onClick={() => { addAttendanceSheet(); setOpenPanel(null); }} title="Add Employee Timesheet"><Plus size={18}/><span className="sodah-attendance-nav-label">Add Employee Timesheet</span></button>
+          </div>
+        </div>
+      </aside>}
       <div className="ts-stable-subtitle-bar" data-subtitle-layer="stable">
         <p className="ts-page-subtitle">{openPanel === "general" ? "Business data sheets and spreadsheet workspace" : "Employee timesheets, attendance, hours and earnings workspace"}</p>
       </div>
       <nav className="ts-soda-commandbar" aria-label="Sodah worksheet tools">
-        {!faceKioskLocked && <div className="ts-soda-tools-menu-wrap" ref={sodaToolsRef}>
-          <button type="button" className={`ts-soda-tools-trigger ${sodaToolsOpen ? "active" : ""}`} onClick={() => setSodaToolsOpen(v => !v)} aria-expanded={sodaToolsOpen}>
-            <Package size={16}/><span>Soda Tools</span><ChevronDown size={13}/>
-          </button>
-          {sodaToolsOpen && <div className="ts-soda-tools-menu">
-            <button type="button" onClick={() => { setOpenPanel(null); setSodaToolsOpen(false); }}><FileText size={15}/> Employee Timesheet</button>
-            <button type="button" onClick={() => { setOpenPanel("general"); setSodaToolsOpen(false); }}><SlidersHorizontal size={15}/> General Sheets</button>
-            <button type="button" onClick={() => { setOpenPanel("face"); setSodaToolsOpen(false); }}><ScanFace size={15}/> Face Recognition</button>
-            <button type="button" onClick={() => { setOpenPanel("analytics"); setSodaToolsOpen(false); }}><BarChart3 size={15}/> Analytics</button>
-            <button type="button" onClick={() => { setOpenPanel("calendar"); setSodaToolsOpen(false); }}><CalendarDays size={15}/> Calendar</button>
-            <button type="button" onClick={() => { setOpenPanel("reports"); setSodaToolsOpen(false); }}><FileText size={15}/> Reports</button>
-            <button type="button" onClick={() => { setOpenPanel("settings"); setSodaToolsOpen(false); }}><Settings2 size={15}/> Settings</button>
-            <button type="button" onClick={() => { setOpenPanel("equipment"); setSodaToolsOpen(false); }}><Package size={15}/> Tools</button>
-            <button type="button" onClick={() => { addAttendanceSheet(); setOpenPanel(null); setSodaToolsOpen(false); }}><Plus size={15}/> Add Employee Timesheet</button>
-          </div>}
-        </div>}
-        <div className="ts-soda-command-title"><strong>Sodah Worksheet</strong><span>{openPanel === "general" ? "General Sheets" : openPanel === null ? (sheet?.name || "Employee Timesheet") : ({face:"Face Recognition",analytics:"Analytics",calendar:"Calendar",reports:"Reports",settings:"Settings",equipment:"Tools"}[openPanel] || "Workspace")}</span></div>
+        <div className="ts-soda-command-title"><strong>Sodah Attendance</strong><span>{openPanel === "general" ? "General Sheets" : openPanel === null ? (sheet?.name || "Employee Timesheet") : ({face:"Face Recognition",analytics:"Analytics",calendar:"Calendar",reports:"Reports",settings:"Settings",equipment:"Tools Management"}[openPanel] || "Workspace")}</span></div>
         <label className="ts-autosave-control"><span className="ts-autosave-label">Auto save</span><input className="ts-autosave-input" type="checkbox" checked={autoSaveEnabled} onChange={e => setAutoSaveEnabled(e.target.checked)} aria-label="Toggle auto save" /><span className="ts-autosave-switch" aria-hidden="true"><b>{autoSaveEnabled ? "ON" : "OFF"}</b><i /></span></label>
         {!faceKioskLocked && <div className="ts-soda-employee-search">
           <Search size={16}/>
@@ -3059,10 +3226,9 @@ export default function TimeSheetMain() {
             </thead>
             <tbody>
               {filteredRows.map((r, i) => {
-                const canCheckout = r.checkIn && !r.checkOut &&
-                  minutesSince(r.checkIn, localTime()) >= (settings.mode === "manual"
-                    ? Number(settings.minimumCheckoutMinutes)
-                    : Number(r.hours || settings.defaultHours) * 60);
+                const canCheckout = r.checkIn && !r.checkOut && (settings.mode === "automatic" && settings.autoRule === "hour-to-hour"
+                  ? localTime() >= (settings.workEnd || shiftEndFromStart(settings.workStart, settings.defaultHours || r.hours))
+                  : minutesSince(r.checkIn, localTime()) >= (settings.mode === "manual" ? Number(settings.minimumCheckoutMinutes) : Number(r.hours || settings.defaultHours) * 60));
                 const actionLabel = r.checkIn && !r.checkOut ? "Check Out" : "Check In";
                 return (
                   <tr key={r.id}>
@@ -3073,14 +3239,14 @@ export default function TimeSheetMain() {
                         {actionLabel}
                       </button>
                     </td>
-                    <td className={`${isAttendanceSelected(i,0) ? "ts-attendance-selected " : ""}ts-attendance-formatted`} style={attendanceCellVars(r.styles?.name)} onMouseDown={e => startAttendanceSelection(i,0,e.shiftKey)} onMouseEnter={() => extendAttendanceSelection(i,0 )}><input className="ts-cell ts-text-center" style={r.styles?.name} value={r.name} onChange={e => updateCell(r.id,"name",e.target.value)} /></td>
-                    <td className={`${isAttendanceSelected(i,1) ? "ts-attendance-selected " : ""}ts-attendance-formatted`} style={attendanceCellVars(r.styles?.employeeId)} onMouseDown={e => startAttendanceSelection(i,1,e.shiftKey)} onMouseEnter={() => extendAttendanceSelection(i,1 )}><input className="ts-cell ts-text-center" style={r.styles?.employeeId} value={r.employeeId} onChange={e => updateCell(r.id,"employeeId",e.target.value)} /></td>
-                    {(sheet?.columns || []).map((c,ci) => { const colIndex = ci + 2; return <td key={c.id} className={`${isAttendanceSelected(i,colIndex) ? "ts-attendance-selected " : ""}ts-attendance-formatted`} style={attendanceCellVars(r.styles?.[`custom:${c.id}`])} onMouseDown={e => startAttendanceSelection(i,colIndex,e.shiftKey)} onMouseEnter={() => extendAttendanceSelection(i,colIndex )}><input className="ts-cell" style={r.styles?.[`custom:${c.id}`]} value={r.custom?.[c.id] ?? ""} onChange={e => updateCustomCell(r.id,c.id,e.target.value)} /></td>; })}
+                    <td className={`${isAttendanceSelected(i,0) ? "ts-attendance-selected " : ""}ts-attendance-formatted`} style={attendanceCellVars(r.styles?.name)} onMouseDown={e => startAttendanceSelection(i,0,e.shiftKey)} onMouseEnter={() => extendAttendanceSelection(i,0 )}><input data-attendance-cell={`${i}:0`} onKeyDown={e => handleAttendanceGridKeyDown(e,i,0)} className="ts-cell ts-text-center" style={r.styles?.name} value={r.name} onChange={e => updateCell(r.id,"name",e.target.value)} /></td>
+                    <td className={`${isAttendanceSelected(i,1) ? "ts-attendance-selected " : ""}ts-attendance-formatted`} style={attendanceCellVars(r.styles?.employeeId)} onMouseDown={e => startAttendanceSelection(i,1,e.shiftKey)} onMouseEnter={() => extendAttendanceSelection(i,1 )}><input data-attendance-cell={`${i}:1`} onKeyDown={e => handleAttendanceGridKeyDown(e,i,1)} className="ts-cell ts-text-center" style={r.styles?.employeeId} value={r.employeeId} onChange={e => updateCell(r.id,"employeeId",e.target.value)} /></td>
+                    {(sheet?.columns || []).map((c,ci) => { const colIndex = ci + 2; return <td key={c.id} className={`${isAttendanceSelected(i,colIndex) ? "ts-attendance-selected " : ""}ts-attendance-formatted`} style={attendanceCellVars(r.styles?.[`custom:${c.id}`])} onMouseDown={e => startAttendanceSelection(i,colIndex,e.shiftKey)} onMouseEnter={() => extendAttendanceSelection(i,colIndex )}><input data-attendance-cell={`${i}:${colIndex}`} onKeyDown={e => handleAttendanceGridKeyDown(e,i,colIndex)} className="ts-cell" style={r.styles?.[`custom:${c.id}`]} value={r.custom?.[c.id] ?? ""} onChange={e => updateCustomCell(r.id,c.id,e.target.value)} /></td>; })}
                     <td className="ts-attendance-formatted" style={attendanceCellVars(r.styles?.day)}><button className="ts-day-cell" onDoubleClick={() => openDate(r.date)} title="Double-click to open the calendar date">{dayName(r.date)}</button></td>
                     <td className="ts-attendance-formatted" style={attendanceCellVars(r.styles?.hours)}><select className="ts-cell ts-select" style={r.styles?.hours} value={r.hours} onChange={e => updateCell(r.id,"hours",Number(e.target.value))}>{Array.from({length:24},(_,j)=><option key={j+1} value={j+1}>{j+1} H</option>)}</select></td>
                     <td className="ts-attendance-formatted" style={attendanceCellVars(r.styles?.ot)}><input className="ts-cell ts-number" style={r.styles?.ot} type="number" min="0" step="0.5" value={r.ot} onChange={e => updateCell(r.id,"ot",Number(e.target.value))}/></td>
                     <td className="ts-attendance-formatted" style={attendanceCellVars(r.styles?.rate)}>{money(settings.defaultHourlyRate, settings.currency)}</td>
-                    <td className="ts-attendance-formatted" style={attendanceCellVars(r.styles?.status)}><select className={`ts-status ${r.status.toLowerCase().replaceAll("-","")}`} style={r.styles?.status} value={r.status} onChange={e => updateCell(r.id,"status",e.target.value )}><option>Present</option><option>Off-day</option><option>Absent</option></select></td>
+                    <td className="ts-attendance-formatted" style={attendanceCellVars(r.styles?.status)}>{(activeWorkSettings.mode === "automatic" && r.checkIn && !r.checkOut) ? <span className={`ts-status ts-status-locked ${r.status.toLowerCase().replaceAll("-","")}`} style={r.styles?.status} aria-label={`Attendance status: ${r.status}`}>{r.status}{r.status === "Waiting" && <span className="ts-waiting-dots" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span>}</span> : <select className={`ts-status ${r.status.toLowerCase().replaceAll("-","")}`} style={r.styles?.status} value={r.status} onChange={e => updateCell(r.id,"status",e.target.value )}><option>Present</option><option>Working</option><option>Waiting</option><option>Off-day</option><option>Absent</option></select>}</td>
                   </tr>
                 );
               })}
@@ -3113,6 +3279,7 @@ export default function TimeSheetMain() {
 
         <div className="ts-summary">
           <SummaryCard icon={Users} label="Employees" value={totals.employees} />
+          <SummaryCard icon={CheckCircle2} label="Working / Waiting" value={`${totals.working} / ${totals.waiting}`} />
           <SummaryCard icon={Clock3} label="Worked Hours" value={`${totals.worked.toFixed(2)} / ${totals.scheduled.toFixed(2)} H`} />
           <SummaryCard icon={TimerReset} label="O.T Hours" value={`${totals.ot.toFixed(2)} H`} />
           <SummaryCard icon={Users} label="Absents" value={totals.absents} />

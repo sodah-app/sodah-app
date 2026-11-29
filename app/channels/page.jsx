@@ -1741,6 +1741,11 @@ export default function WelcomePage() {
       );
     };
 
+  // Mobile shortcut: launch the attendance face-scan screen directly.
+  const openMobileFaceScan = () => {
+    navigateWithBusinessId("/timesheets?faceScan=1");
+  };
+
   const openSubscription =
     () => {
       navigateWithBusinessId(
@@ -2097,6 +2102,13 @@ export default function WelcomePage() {
                 <button type="button" onClick={startWhatsApp} className="flex w-full items-center gap-4 rounded-[22px] bg-gradient-to-r from-[#00ad63] to-[#00a86b] px-4 py-5 text-left text-white shadow-[0_15px_28px_rgba(0,160,95,.23)] transition active:scale-[.99]">
                   <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-white/15"><img src={BRAND.whatsapp} alt="WhatsApp logo" className="h-11 w-11 brightness-0 invert" /></span>
                   <span className="min-w-0 flex-1"><span className="block text-[19px] font-black leading-6">WhatsApp Automation</span><span className="mt-1 block text-[13px] leading-5 text-white/95">Chat, bookings, follow-ups &amp; more</span></span>
+                  <span aria-hidden="true" className="text-4xl font-light leading-none">›</span>
+                </button>
+                <button type="button" onClick={openMobileFaceScan} className="mt-3 flex w-full items-center gap-4 rounded-[22px] border border-indigo-200 bg-gradient-to-r from-[#312e81] to-[#4f46e5] px-4 py-5 text-left text-white shadow-[0_15px_28px_rgba(79,70,229,.20)] transition active:scale-[.99]">
+                  <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-white/15">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-8 w-8" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><circle cx="12" cy="10" r="3"/><path d="M6.5 19c.8-2.4 2.6-3.6 5.5-3.6s4.7 1.2 5.5 3.6"/></svg>
+                  </span>
+                  <span className="min-w-0 flex-1"><span className="block text-[19px] font-black leading-6">Face Scan Attendance</span><span className="mt-1 block text-[13px] leading-5 text-white/95">Employee check-in / check-out</span></span>
                   <span aria-hidden="true" className="text-4xl font-light leading-none">›</span>
                 </button>
               </div>

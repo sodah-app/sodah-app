@@ -86,10 +86,21 @@ function workedFor(row, settings) {
 }
 
 function actualWorkedFor(row) {
-  if (row.status !== "Present") return 0;
   const accumulated = Number(row.workedHours || 0);
-  if (!row.checkIn) return accumulated;
-  return accumulated + hrs(row.checkIn, row.checkOut || localTime());
+  if (["Absent", "Off-day", "Waiting"].includes(row.status) || !row.checkIn) return accumulated;
+  if (row.checkOut && accumulated > 0) return accumulated;
+  const rules = row.attendanceSettings || {};
+  const automatic = rules.mode === "automatic";
+  const rule = rules.autoRule || "hour-to-hour";
+  const start = automatic && rule !== "any-hour-to-any" ? (row.earningStartAt || rules.workStart || row.checkIn) : row.checkIn;
+  let end = row.checkOut || row.earningStoppedAt || localTime();
+  if (automatic && rule === "hour-to-hour") {
+    const [h, m] = String(rules.workStart || "08:00").split(":").map(Number);
+    const mins = h * 60 + m + Number(rules.defaultHours || row.hours || 8) * 60;
+    const scheduledEnd = rules.workEnd || `${String(Math.floor((mins % 1440) / 60)).padStart(2,"0")}:${String(Math.floor(mins % 60)).padStart(2,"0")}`;
+    if (!row.checkOut && end > scheduledEnd) end = scheduledEnd;
+  }
+  return accumulated + hrs(start, end);
 }
 
 function earningFor(row, settings) {
@@ -502,8 +513,8 @@ function ReportsPanel({rows,settings,period,setPeriod,day,setDay,employee,setEmp
           actualHours: Number(actualWorkedFor(r).toFixed(2)),
           overtimeHours: Number(r.ot || 0),
           status: r.status || "Unknown",
-          actualEarning: Number(earningFor(r, settings).toFixed(2)),
-          expectedEarning: Number(expectedEarningFor(r, settings).toFixed(2))
+          actualEarning: Number(earningFor(r, r._sheetPaySettings || settings).toFixed(2)),
+          expectedEarning: Number(expectedEarningFor(r, r._sheetPaySettings || settings).toFixed(2))
         })),
         draftText: String(text || "").slice(0, 12000)
       };
@@ -553,7 +564,7 @@ function ReportsPanel({rows,settings,period,setPeriod,day,setDay,employee,setEmp
   const weekEnd = weekEndISO(day);
   const daysWorked = reportRows.filter(r=>r.status === "Present" && (r.checkIn || r.checkOut)).length;
   const hours = reportRows.reduce((a,r)=>a+actualWorkedFor(r),0);
-  const scheduled = reportRows.filter(r=>r.status !== "Absent").reduce((a,r)=>a+Number(r.hours||settings.defaultHours||0),0);
+  const scheduled = reportRows.filter(r=>r.status !== "Absent").reduce((a,r)=>a+Number(r.hours||r._sheetWorkSettings?.defaultHours||settings.defaultHours||0),0);
   const ot = reportRows.reduce((a,r)=>a+Number(r.ot||0),0);
   const earning = reportRows.reduce((a,r)=>a+earningFor(r,settings),0);
   const expected = reportRows.reduce((a,r)=>a+expectedEarningFor(r,settings),0);
@@ -712,7 +723,7 @@ function ReportsPanel({rows,settings,period,setPeriod,day,setDay,employee,setEmp
       employeeId:emp.employeeId||"—",
       daily,
       hours:presentRows.reduce((a,r)=>a+actualWorkedFor(r),0),
-      scheduled:presentRows.filter(r=>r.status!=="Absent").reduce((a,r)=>a+Number(r.hours||settings.defaultHours||0),0),
+      scheduled:presentRows.filter(r=>r.status!=="Absent").reduce((a,r)=>a+Number(r.hours||r._sheetWorkSettings?.defaultHours||settings.defaultHours||0),0),
       ot:presentRows.reduce((a,r)=>a+Number(r.ot||0),0),
       earning:presentRows.reduce((a,r)=>a+earningFor(r,settings),0),
       expected:presentRows.reduce((a,r)=>a+expectedEarningFor(r,settings),0),
@@ -766,7 +777,7 @@ function ReportsPanel({rows,settings,period,setPeriod,day,setDay,employee,setEmp
                     d.setDate(d.getDate()+index);
                     const iso = new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10);
                     const r = g.daily[index];
-                    return <tr key={iso}><td>{dayValue}</td><td>{iso}</td><td>{r?.checkIn||"—"}</td><td>{r?.checkOut||"—"}</td><td>{r?Number(r.hours||settings.defaultHours||0).toFixed(2):"0.00"}</td><td>{r?actualWorkedFor(r).toFixed(2):"0.00"}</td><td>{r?Number(r.ot||0).toFixed(2):"0.00"}</td><td>{r?.status||"Absent"}</td><td>{r?money(earningFor(r,settings),settings.currency):money(0,settings.currency)}</td></tr>;
+                    return <tr key={iso}><td>{dayValue}</td><td>{iso}</td><td>{r?.checkIn||"—"}</td><td>{r?.checkOut||"—"}</td><td>{r?Number(r.hours||r._sheetWorkSettings?.defaultHours||settings.defaultHours||0).toFixed(2):"0.00"}</td><td>{r?actualWorkedFor(r).toFixed(2):"0.00"}</td><td>{r?Number(r.ot||0).toFixed(2):"0.00"}</td><td>{r?.status||"Absent"}</td><td>{r?money(earningFor(r,settings),settings.currency):money(0,settings.currency)}</td></tr>;
                   })}
                 </tbody>
                 <tfoot><tr><th colSpan="5">Weekly Total</th><th>{g.hours.toFixed(2)} H</th><th>{g.ot.toFixed(2)} H</th><th>{g.status}</th><th>{money(g.earning,settings.currency)}</th></tr></tfoot>
@@ -954,7 +965,7 @@ function ReportsPanel({rows,settings,period,setPeriod,day,setDay,employee,setEmp
       <button onClick={()=>onDownload(reportRows)}><Download/>Download Excel</button>
       <button onClick={()=>setText(text || "Please improve this attendance and earnings report with AI.")}><Plus/>Add Text</button>
       <button className="ai" onClick={improveReportWithAI} disabled={aiImproving}><Sparkles/>{aiImproving ? "Improving..." : "Improve with AI"}</button>
-      <button onClick={()=>{ const headers=["Date","Day","Employee","Employee ID","Check In","Check Out","Scheduled Hours","Actual Hours","O.T","Status","Actual Earning","Expected Earning","Earning Cut"]; const data=reportRows.map(r=>[r.date,dayName(r.date),r.name,r.employeeId,r.checkIn,r.checkOut,Number(r.hours||settings.defaultHours||0),actualWorkedFor(r),Number(r.ot||0),r.status,earningFor(r,settings),expectedEarningFor(r,settings),Math.max(0,expectedEarningFor(r,settings)-earningFor(r,settings))]); const body=[headers,...data].map(a=>a.map(v=>`"${String(v??"").replaceAll('"','""')}"`).join(",")).join("\n"); const url=URL.createObjectURL(new Blob([body],{type:"text/csv;charset=utf-8"})); const a=document.createElement("a");a.href=url;a.download=`sodah-${period}-${day}.csv`;a.click();URL.revokeObjectURL(url); }}><Download/>CSV</button>
+      <button onClick={()=>{ const headers=["Date","Day","Employee","Employee ID","Check In","Check Out","Scheduled Hours","Actual Hours","O.T","Status","Actual Earning","Expected Earning","Earning Cut"]; const data=reportRows.map(r=>[r.date,dayName(r.date),r.name,r.employeeId,r.checkIn,r.checkOut,Number(r.hours||r._sheetWorkSettings?.defaultHours||settings.defaultHours||0),actualWorkedFor(r),Number(r.ot||0),r.status,earningFor(r,settings),expectedEarningFor(r,settings),Math.max(0,expectedEarningFor(r,settings)-earningFor(r,settings))]); const body=[headers,...data].map(a=>a.map(v=>`"${String(v??"").replaceAll('"','""')}"`).join(",")).join("\n"); const url=URL.createObjectURL(new Blob([body],{type:"text/csv;charset=utf-8"})); const a=document.createElement("a");a.href=url;a.download=`sodah-${period}-${day}.csv`;a.click();URL.revokeObjectURL(url); }}><Download/>CSV</button>
     </div>
     <div className="ts-report-print-area">{period === "weekly" ? weeklySummary : otherDetails}</div>
   </section></>;

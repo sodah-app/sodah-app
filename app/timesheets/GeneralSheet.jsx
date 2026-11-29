@@ -264,7 +264,11 @@ function GeneralSheetPanel({ onClose, autoSaveEnabled = true }) {
   const address = range.minRow === range.maxRow && range.minCol === range.maxCol
     ? `${columnLabel(range.minCol)}${range.minRow + 1}`
     : `${columnLabel(range.minCol)}${range.minRow + 1}:${columnLabel(range.maxCol)}${range.maxRow + 1}`;
-  const isInSelection = (row, col) => row >= range.minRow && row <= range.maxRow && col >= range.minCol && col <= range.maxCol;
+  const isInSelection = (row, col) => {
+    const cell = sheet?.rows?.[row]?.[col];
+    const hasContent = String(cell?.value ?? "").trim().length > 0;
+    return hasContent && row >= range.minRow && row <= range.maxRow && col >= range.minCol && col <= range.maxCol;
+  };
 
   const updateSheet = (fn) => {
     if (!sheet) return;
@@ -515,8 +519,17 @@ function GeneralSheetPanel({ onClose, autoSaveEnabled = true }) {
   };
 
   const selectWholeSheet = () => {
-    setSelected({ row: 0, col: 0 });
-    setSelectionEnd({ row: Math.max(0, (sheet?.rows?.length || 1) - 1), col: Math.max(0, (sheet?.columns?.length || 1) - 1) });
+    const populated = [];
+    (sheet?.rows || []).forEach((row, ri) => row.forEach((cell, ci) => {
+      if (String(cell?.value ?? "").trim() !== "") populated.push({ row: ri, col: ci });
+    }));
+    if (!populated.length) { setSelected({ row: 0, col: 0 }); setSelectionEnd({ row: 0, col: 0 }); return; }
+    const minRow = Math.min(...populated.map(c => c.row));
+    const maxRow = Math.max(...populated.map(c => c.row));
+    const minCol = Math.min(...populated.map(c => c.col));
+    const maxCol = Math.max(...populated.map(c => c.col));
+    setSelected({ row: minRow, col: minCol });
+    setSelectionEnd({ row: maxRow, col: maxCol });
   };
 
   const handleKeyDown = (e, row, col) => {
@@ -525,11 +538,26 @@ function GeneralSheetPanel({ onClose, autoSaveEnabled = true }) {
     if (mod && e.key.toLowerCase() === "c") { e.preventDefault(); copyCell(); return; }
     if (mod && e.key.toLowerCase() === "x") { e.preventDefault(); copyCell(); clearCell(); return; }
     if (mod && e.key.toLowerCase() === "v") { e.preventDefault(); pasteCell(); return; }
-    if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); clearCell(); return; }
-    if (e.key === "ArrowDown") { e.preventDefault(); moveSelection(1, 0, e.shiftKey); }
-    if (e.key === "ArrowUp") { e.preventDefault(); moveSelection(-1, 0, e.shiftKey); }
-    if (e.key === "ArrowRight" || e.key === "Tab") { e.preventDefault(); moveSelection(0, 1, e.shiftKey); }
-    if (e.key === "ArrowLeft") { e.preventDefault(); moveSelection(0, -1, e.shiftKey); }
+    // Let Backspace/Delete edit the focused input's own text. Clear selected
+    // spreadsheet cells only when the grid cell itself (not its input) has focus.
+    if ((e.key === "Delete" || e.key === "Backspace") && e.target === gridRef.current) { e.preventDefault(); clearCell(); return; }
+    const arrowMoves = { ArrowDown: [1, 0], ArrowUp: [-1, 0], ArrowRight: [0, 1], ArrowLeft: [0, -1] };
+    if (arrowMoves[e.key]) {
+      // Spreadsheet navigation: arrows move the active cell across the full
+      // sheet (including empty cells); only populated cells receive range fill.
+      e.preventDefault();
+      e.stopPropagation();
+      const [dr, dc] = arrowMoves[e.key];
+      const next = clampCell(row + dr, col + dc);
+      if (e.shiftKey) setSelectionEnd(next);
+      else { setSelected(next); setSelectionEnd(next); }
+      requestAnimationFrame(() => {
+        const target = gridRef.current?.querySelector(`[data-grid-cell="${next.row}:${next.col}"]`);
+        target?.focus();
+      });
+      return;
+    }
+    if (e.key === "Tab") { e.preventDefault(); moveSelection(0, e.shiftKey ? -1 : 1, false); }
     if (e.key === "Enter") { e.preventDefault(); moveSelection(1, 0, e.shiftKey); }
   };
 
@@ -805,7 +833,7 @@ function GeneralSheetPanel({ onClose, autoSaveEnabled = true }) {
                 <span className="ts-row-resizer" onMouseDown={e => startRowResize(e, ri)} onDoubleClick={() => autoFitRow(ri)} title="Drag to resize • Double-click to AutoFit" />
               </th>
               {row.map((cell, ci) => <td key={ci} className={isInSelection(ri, ci) ? "selected" : ""} style={{ "--gs-cell-color": cell.color || "transparent", backgroundColor: cell.color || "transparent", height: `${sheet?.rowHeights?.[ri] || DEFAULT_ROW_HEIGHT}px`, padding: 0 }} onMouseDown={e => startRangeSelection(ri, ci, e.shiftKey)} onMouseEnter={() => extendRangeSelection(ri, ci)} onContextMenu={e => { e.preventDefault(); setSelection(ri, ci); const rect=e.currentTarget.getBoundingClientRect(); setPalettePosition({ top: Math.max(12, Math.min(rect.bottom + 6, window.innerHeight - 190)), left: Math.max(12, Math.min(rect.left, window.innerWidth - 230)) }); setColorOpen(true); setTextColorOpen(false); }} onDoubleClick={e => { const rect=e.currentTarget.getBoundingClientRect(); setPalettePosition({ top: Math.max(12, Math.min(rect.bottom + 6, window.innerHeight - 190)), left: Math.max(12, Math.min(rect.left, window.innerWidth - 230)) }); setColorOpen(true); setTextColorOpen(false); }}>
-                <input value={cell.value} style={{ "--gs-text-color": cell.textColor || "#202a33", "--gs-font-size": `${Number(cell.fontSize) || 12}px`, "--gs-font-family": cell.fontFamily || "Inter, Arial, sans-serif", "--gs-font-weight": Number(cell.fontWeight) || 400, "--gs-font-style": cell.fontStyle || "normal", "--gs-text-decoration": cell.textDecoration || "none", color: cell.textColor || "#202a33", fontSize: `${Number(cell.fontSize) || 12}px`, fontFamily: cell.fontFamily || "Inter, Arial, sans-serif", fontWeight: Number(cell.fontWeight) || 400, fontStyle: cell.fontStyle || "normal", textDecoration: cell.textDecoration || "none", textAlign: cell.textAlign || "left", backgroundColor: "transparent", width: "100%", height: "100%", boxSizing: "border-box", border: 0, outline: "none", padding: "2px 4px", display: "block" }} onChange={e => updateCell(ri, ci, e.target.value)} onFocus={() => { setFontSizeValue(Number(cell.fontSize) || 12); setFontFamilyValue(cell.fontFamily || "Arial"); }} onKeyDown={e => handleKeyDown(e, ri, ci)} />
+                <input data-grid-cell={`${ri}:${ci}`} value={cell.value} style={{ "--gs-text-color": cell.textColor || "#202a33", "--gs-font-size": `${Number(cell.fontSize) || 12}px`, "--gs-font-family": cell.fontFamily || "Inter, Arial, sans-serif", "--gs-font-weight": Number(cell.fontWeight) || 400, "--gs-font-style": cell.fontStyle || "normal", "--gs-text-decoration": cell.textDecoration || "none", color: cell.textColor || "#202a33", fontSize: `${Number(cell.fontSize) || 12}px`, fontFamily: cell.fontFamily || "Inter, Arial, sans-serif", fontWeight: Number(cell.fontWeight) || 400, fontStyle: cell.fontStyle || "normal", textDecoration: cell.textDecoration || "none", textAlign: cell.textAlign || "left", backgroundColor: "transparent", width: "100%", height: "100%", boxSizing: "border-box", border: 0, outline: "none", padding: "2px 4px", display: "block" }} onChange={e => updateCell(ri, ci, e.target.value)} onFocus={() => { setFontSizeValue(Number(cell.fontSize) || 12); setFontFamilyValue(cell.fontFamily || "Arial"); }} onKeyDown={e => handleKeyDown(e, ri, ci)} />
               </td>)}
             </tr>)}
           </tbody>

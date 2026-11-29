@@ -510,8 +510,8 @@ function SettingsPanel({
               <span>{scope === "all" ? "One shared pay setup for every sheet" : "Edit the selected sheet only"}</span>
             </div>
             <div className="ts-pay-scope-actions">
-              <button type="button" className={scope === "all" ? "active" : ""} onClick={() => setScope("all")}>All sheets</button>
-              <button type="button" className={scope === "selected" ? "active" : ""} onClick={() => setScope("selected")}>Choose sheet to edit</button>
+              <button type="button" className={scope === "all" ? "active" : ""} aria-pressed={scope === "all"} onPointerDown={event => event.stopPropagation()} onClick={event => { event.preventDefault(); event.stopPropagation(); setScope("all"); }}>All sheets</button>
+              <button type="button" className={scope === "selected" ? "active" : ""} aria-pressed={scope === "selected"} onPointerDown={event => event.stopPropagation()} onClick={event => { event.preventDefault(); event.stopPropagation(); setScope("selected"); }}>Choose sheet to edit</button>
             </div>
           </div>
 
@@ -577,8 +577,8 @@ function SettingsPanel({
               <small>{workScope === "all" ? "All sheets will use the same working-hour rules." : selectedWorkSheet ? `Only ${selectedWorkSheet.name} will be updated.` : "Choose a sheet to edit its working-hour rules."}</small>
             </div>
             <div className="ts-work-target-actions">
-              <button type="button" className={workScope === "all" ? "active" : ""} onClick={() => setWorkScope("all")}>All sheets</button>
-              <button type="button" className={workScope === "selected" ? "active" : ""} onClick={() => setWorkScope("selected")}>Choose sheet to edit</button>
+              <button type="button" className={workScope === "all" ? "active" : ""} aria-pressed={workScope === "all"} onPointerDown={event => event.stopPropagation()} onClick={event => { event.preventDefault(); event.stopPropagation(); setWorkScope("all"); }}>All sheets</button>
+              <button type="button" className={workScope === "selected" ? "active" : ""} aria-pressed={workScope === "selected"} onPointerDown={event => event.stopPropagation()} onClick={event => { event.preventDefault(); event.stopPropagation(); setWorkScope("selected"); }}>Choose sheet to edit</button>
             </div>
           </div>
           {workScope === "selected" && (
@@ -643,8 +643,8 @@ function SettingsPanel({
                 <Field label="Late Check-in Grace Period">
                   <input type="number" min="1" value={workDraft.latePendingMinutes} onChange={e => updateWorkDraft("latePendingMinutes", Number(e.target.value))}/>
                 </Field>
-                <Field label="Minimum Check-out">
-                  <div className="ts-input-with-suffix"><input type="number" min="1" value={workDraft.minimumCheckoutMinutes} onChange={e => updateWorkDraft("minimumCheckoutMinutes", Number(e.target.value))}/><span>minutes</span></div>
+                <Field label={workDraft.mode === "automatic" ? "Early Check-out Window" : "Minimum Check-out"}>
+                  <div className="ts-input-with-suffix"><input type="number" min="0" value={workDraft.minimumCheckoutMinutes} onChange={e => updateWorkDraft("minimumCheckoutMinutes", Number(e.target.value))}/><span>minutes</span></div>{workDraft.mode === "automatic" && <small className="ts-field-note">Employees can check out starting this many minutes before Work End. Face scans follow the same rule.</small>}
                 </Field>
               </div>
               <div className="ts-work-save-row">
